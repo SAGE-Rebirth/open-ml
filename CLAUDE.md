@@ -136,8 +136,17 @@ framework, no CDN).
   Pro text, 15 px base). Status colours are only for status; each stack has an
   identity hue (`--s-<key>`) used in exactly two places — its segment in the
   header **memory meter (split by stack)** and its card swatch. Inline SVG
-  icons (no emoji/CDN), CSS `.spinner` (rotates itself only). Stacks with >5
-  services fold to 4 rows; a hidden service with an error auto-expands it.
+  icons (no emoji/CDN), CSS `.spinner` (rotates itself only).
+  **Layout** (2026-12-05): stacks render in lifecycle sections from
+  `GROUPS` in `app/stacks.py` — Platform (core, monitor) · Build (label,
+  develop, pipeline) · Track & ship (track, cicd, serve); left→right order is
+  `ORDER`. Groups hold similar-sized stacks so a row's cards match. Fixed
+  3-column grid (2 ≤1180 px, 1 ≤720 px); each card is a 4-row CSS **subgrid**
+  (head/status/services/footer) so those line up across a row — hence no
+  `row-gap` on `.grid` (it would open inside cards; spacing = card margin).
+  Stacks with >5 services are `.wide` (span 2 columns, list split in two);
+  where they can't span they fold to 4 rows and a hidden error auto-expands.
+  **New stack → give it a `group` and a place in `ORDER`.**
   Start grace window (10 s after a successful op) prevents a false
   "Needs attention" flash while the docker snapshot catches up.
 - **One background poller** refreshes a cached snapshot; all HTTP handlers read

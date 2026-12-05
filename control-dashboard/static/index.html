@@ -92,11 +92,23 @@ button{font:inherit;color:inherit}
 .sec-head{display:flex;align-items:baseline;gap:12px;margin:0 0 14px}
 .sec-head h2{margin:0;font:600 19px/1.2 var(--display)}
 .sec-head p{margin:0;color:var(--muted);font-size:14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:18px;align-items:start}
+.sec-head .gcount{margin-left:auto;color:var(--faint);font-size:13.5px;white-space:nowrap}
+/* fixed 3-column track: every card has the same width on a row and the same
+   row height (stretch); each card is a 4-row subgrid so headers, service rows
+   and footers line up across a row no matter how long a description is */
+/* no row-gap: it would also open between each card's subgrid rows → spacing
+   between card rows comes from the card's bottom margin instead */
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:18px;row-gap:0;align-items:stretch}
+.grid>.card{margin-bottom:18px}
+.sec.grp+.sec{margin-top:16px}
 
 /* ---------- stack card ---------- */
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-card);
-      box-shadow:var(--shadow);overflow:hidden;transition:border-color .25s}
+      box-shadow:var(--shadow);overflow:hidden;transition:border-color .25s;
+      display:grid;grid-row:span 4;grid-template-rows:subgrid;row-gap:0}
+.card>.chead{grid-row:1}.card>.cstatus{grid-row:2;align-self:start}.card>.svcs{grid-row:3}.card>.cfoot{grid-row:4}
+/* stacks with many services take two columns and list them side by side */
+.card.wide{grid-column:span 2}
 .card.err{border-color:color-mix(in srgb,var(--bad) 55%,var(--line))}
 .chead{display:flex;gap:16px;align-items:flex-start;padding:20px 20px 16px}
 .ctitle{display:flex;align-items:center;gap:10px;font:600 17.5px/1.25 var(--display);margin:0}
@@ -139,10 +151,13 @@ button{font:inherit;color:inherit}
                 white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* service rows */
-.svcs{border-top:1px solid var(--line-soft)}
+.svcs{border-top:1px solid var(--line-soft);display:grid;grid-auto-rows:min-content;align-content:start}
+.svcitem+.svcitem{border-top:1px solid var(--line-soft)}
+.card.wide .svcs{grid-template-columns:1fr 1fr;grid-auto-flow:column;grid-template-rows:repeat(var(--rows),min-content)}
+.card.wide .svcitem.r0{border-top:0}
+.card.wide .svcitem.c1{border-left:1px solid var(--line-soft)}
 .svc{display:grid;grid-template-columns:12px minmax(0,1fr) auto auto;align-items:center;gap:12px;
      padding:11px 20px;min-height:52px}
-.svc+.sreason+.svc,.sreason+.svc{border-top:1px solid var(--line-soft)}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--off)}
 .dot.running{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
 .dot.starting{background:var(--warn);box-shadow:0 0 0 3px var(--warn-soft);animation:breathe 1.6s ease-in-out infinite}
@@ -164,13 +179,12 @@ button{font:inherit;color:inherit}
 .sreason.error{color:var(--bad)} .sreason.warn{color:var(--warn)} .sreason.info{color:var(--muted)}
 .sreason .hint{display:block;color:var(--muted);margin-top:3px}
 /* long stacks show their first rows; the rest fold behind "Show all" (auto-opens on a problem) */
-.card:not(.expanded) .svc.more,.card:not(.expanded) .sreason.more{display:none}
-.morebtn{width:100%;border:0;border-top:1px solid var(--line-soft);background:transparent;color:var(--muted);
+.morebtn{display:none;width:100%;border:0;border-top:1px solid var(--line-soft);background:transparent;color:var(--muted);
          padding:10px 20px;font-size:13.5px;font-weight:550;cursor:pointer;text-align:left}
 .morebtn:hover{color:var(--accent);background:var(--raised)}
 
 /* card footer */
-.cfoot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 20px;border-top:1px solid var(--line-soft);background:var(--raised)}
+.cfoot{display:flex;align-items:center;align-self:end;gap:10px;flex-wrap:wrap;padding:14px 20px;border-top:1px solid var(--line-soft);background:var(--raised)}
 .count{font-size:13.5px;color:var(--muted)}
 .count b{color:var(--ink);font-weight:600}
 .links{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
@@ -272,6 +286,19 @@ footer{color:var(--faint);font-size:13px;padding:40px 0 48px}
       color:var(--ink);white-space:pre-wrap;word-break:break-word}
 .mpre .e{color:var(--bad)} .mpre .w{color:var(--warn)}
 
+/* two columns: the wide card shrinks back to one and folds its long list */
+@media (max-width:1180px){
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .card.wide{grid-column:auto}
+  .card.wide .svcs{grid-template-columns:1fr;grid-auto-flow:row;grid-template-rows:none}
+  .card.wide .svcitem.c1{border-left:0}
+  .card.wide .svcitem:not(:first-child){border-top:1px solid var(--line-soft)}
+  .card.folds:not(.expanded) .svcitem.more{display:none}
+  .card.folds .morebtn{display:block}
+  /* an odd card out on the last row fills it instead of leaving a hole */
+  .grid>.card:last-child:nth-child(odd){grid-column:1 / -1}
+}
+@media (max-width:720px){ .grid>.card:last-child:nth-child(odd){grid-column:auto} }
 @media (max-width:720px){
   .wrap{padding:0 16px}
   .grid{grid-template-columns:1fr}
@@ -414,11 +441,18 @@ function renderStructure(model){
     }
     (s.available?active:soon).push(s);
   }
-  document.getElementById("app").innerHTML = `
-    <section class="sec" aria-labelledby="h-stacks">
-      <div class="sec-head"><h2 id="h-stacks">Stacks</h2><p>Turn on only what you're using; memory is the budget.</p></div>
-      <div class="grid">${active.map(activeCard).join("")}</div>
-    </section>
+  // one section per lifecycle group (registry order), cards in lifecycle order;
+  // a stack whose group is unknown still shows, in a trailing "Other" section
+  const groups=[...(model.groups||[])], byKey=Object.fromEntries(groups.map(g=>[g.key,g]));
+  if(active.some(s=>!byKey[s.group])) groups.push({key:"_other",title:"Other stacks",description:""});
+  const inGroup=g=>active.filter(s=>(byKey[s.group]?s.group:"_other")===g.key).sort((x,y)=>(x.order??99)-(y.order??99));
+  document.getElementById("app").innerHTML = groups.map(g=>{
+    const list=inGroup(g); if(!list.length) return "";
+    return `<section class="sec grp" aria-labelledby="h-${g.key}">
+      <div class="sec-head"><h2 id="h-${g.key}">${esc(g.title)}</h2>${g.description?`<p>${esc(g.description)}</p>`:""}
+        <span class="gcount" data-gcount="${g.key}"></span></div>
+      <div class="grid">${list.map(activeCard).join("")}</div>
+    </section>`;}).join("") + `
     <section class="sec" aria-labelledby="h-jobs">
       <div class="sec-head"><h2 id="h-jobs">Setup jobs</h2><p>Run once when their stack starts, then exit. Select one to see its log.</p></div>
       <div class="jobs" id="setup">${setupJobs(model.setup_jobs)}</div>
@@ -450,15 +484,19 @@ function setupJobs(jobs){
 
 function activeCard(s){
   const [name,tools]=splitTitle(s.title);
-  const FOLD=4, folds=s.services.length>FOLD+1;
+  // >5 services: card spans two columns with the list split in two (rows = half);
+  // where only one column fits it folds to the first FOLD rows behind "Show all"
+  const FOLD=4, folds=s.services.length>FOLD+1, rows=Math.ceil(s.services.length/2);
   const svcRows = s.services.map((v,i)=>`
-    <div class="svc${folds&&i>=FOLD?" more":""}" data-svc="${v.name}">
-      <span class="dot"></span>
-      <span class="sname">${v.name}</span>
-      <span class="smeta">–</span>
-      <span class="opbox" data-ops="${v.name}"></span>
-    </div>
-    <div class="sreason${folds&&i>=FOLD?" more":""}" data-reason="${v.name}"></div>`).join("")
+    <div class="svcitem${folds&&i>=FOLD?" more":""}${folds?(i%rows===0?" r0":"")+(i>=rows?" c1":""):""}">
+      <div class="svc" data-svc="${v.name}">
+        <span class="dot"></span>
+        <span class="sname">${v.name}</span>
+        <span class="smeta">–</span>
+        <span class="opbox" data-ops="${v.name}"></span>
+      </div>
+      <div class="sreason" data-reason="${v.name}"></div>
+    </div>`).join("")
     + (folds?`<button class="morebtn" data-more="${s.key}" onclick="toggleMore('${s.key}')">Show all ${s.services.length} services</button>`:"");
   const links = s.links.map(l=>`<a class="btn sm" href="${l.url}" target="_blank" rel="noopener">${l.label}${ICON.ext}</a>`).join("");
   const control = s.always_on
@@ -467,7 +505,7 @@ function activeCard(s){
          <button class="switch" data-toggle="${s.key}" role="switch" aria-checked="false" aria-label="Turn ${esc(name)} on or off"><span></span></button>
          <span class="state" data-tstate="${s.key}">–</span>
        </div>`;
-  return `<article class="card" data-key="${s.key}">
+  return `<article class="card${folds?" wide folds":""}" data-key="${s.key}" ${folds?`style="--rows:${rows}"`:""}>
     <div class="chead">
       <div style="min-width:0">
         <h3 class="ctitle"><i class="sw" style="background:${STACK_COLOR(s.key)}"></i>${esc(name)}
@@ -563,7 +601,7 @@ function applyStackState(key, st, alwaysOn){
   for(const [svc,dg] of Object.entries(st.diagnostics||{})){
     const el=card.querySelector(`[data-reason="${svc}"]`); if(!el) continue;
     const show = dg.problem && dg.level!=="ok" && !(dg.level==="info" && !st.desired);
-    if(show && dg.level==="error" && el.classList.contains("more")) hiddenProblem=true;
+    if(show && dg.level==="error" && el.closest(".svcitem")?.classList.contains("more")) hiddenProblem=true;
     el.className="sreason "+dg.level+(show?" show":"");
     el.innerHTML = show ? `${esc(dg.problem)}${dg.hint?`<span class="hint">${esc(dg.hint)}</span>`:""}` : "";
   }
@@ -599,6 +637,18 @@ function applyLive(d){
     if(st && (st.phase==="failed"||st.phase==="degraded")) attn++;
     applyStackState(s.key, st, s.always_on);
   });
+  // per-group "2 of 3 on · 1.4 GB" next to each section heading
+  const gOn={}, gAll={}, gMem={};
+  (MODEL?MODEL.stacks:[]).filter(s=>s.available).forEach(s=>{
+    const g=document.querySelector(`.card[data-key="${s.key}"]`)?.closest(".grp")?.querySelector("[data-gcount]")?.dataset.gcount;
+    if(!g) return;
+    gAll[g]=(gAll[g]||0)+1; gMem[g]=(gMem[g]||0)+(memBy[s.key]||0);
+    if((running[s.key]||0)>0) gOn[g]=(gOn[g]||0)+1;
+  });
+  for(const [g,n] of Object.entries(gAll)){
+    const el=document.querySelector(`[data-gcount="${g}"]`);
+    if(el) el.textContent=`${gOn[g]||0} of ${n} on${gMem[g]?`, ${fmt(gMem[g])}`:""}`;
+  }
 
   // memory meter, split by stack
   const vm=d.vm_mem_bytes||0, used=d.used_mem_bytes||0;

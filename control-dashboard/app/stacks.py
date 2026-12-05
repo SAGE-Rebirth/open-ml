@@ -21,9 +21,22 @@ def link(port_env: str, default: str, path: str = "/") -> str:
     return f"http://{HOST}:{_port(port_env, default)}{path}"
 
 
+# Dashboard sections, in display order. Cards inside a group sort by the
+# lifecycle order below; similar-sized stacks share a group so rows line up.
+GROUPS = [
+    {"key": "platform", "title": "Platform",
+     "description": "Storage and observability that every other stack builds on."},
+    {"key": "build", "title": "Build",
+     "description": "Label data, explore in notebooks, turn the work into pipelines."},
+    {"key": "ship", "title": "Track & ship",
+     "description": "Record runs, train on every push, serve the registered model."},
+]
+# lifecycle order of stacks inside their group (left → right)
+ORDER = ["core", "monitor", "label", "develop", "pipeline", "track", "cicd", "serve", "vision"]
+
 STACKS = [
     {
-        "key": "core",
+        "key": "core", "group": "platform",
         "title": "Core",
         "phase": 0,
         "available": True,
@@ -36,7 +49,7 @@ STACKS = [
         ],
     },
     {
-        "key": "develop",
+        "key": "develop", "group": "build",
         "title": "Develop · JupyterLab",
         "phase": 0,
         "available": True,
@@ -49,7 +62,7 @@ STACKS = [
     },
     # ---- roadmap (added in later phases) -----------------------------------
     {
-        "key": "track", "title": "Track · MLflow + Aim", "phase": 1,
+        "key": "track", "group": "ship", "title": "Track · MLflow + Aim", "phase": 1,
         "available": True, "always_on": False,
         "description": "Experiment tracking, run comparison and model registry.",
         "services": ["mlflow", "aim"],
@@ -59,7 +72,7 @@ STACKS = [
         ],
     },
     {
-        "key": "monitor", "title": "Monitor · Prometheus + Grafana", "phase": 1,
+        "key": "monitor", "group": "platform", "title": "Monitor · Prometheus + Grafana", "phase": 1,
         "available": True, "always_on": False,
         "description": "Live metrics, gauges and dashboards for training, host and containers.",
         "services": ["prometheus", "grafana", "cadvisor", "node-exporter", "pushgateway",
@@ -72,7 +85,7 @@ STACKS = [
         ],
     },
     {
-        "key": "label", "title": "Label · Label Studio", "phase": 2,
+        "key": "label", "group": "build", "title": "Label · Label Studio", "phase": 2,
         "available": True, "always_on": False,
         "description": "Data annotation backed by Postgres, serving images from your workspace.",
         "services": ["label-studio"],
@@ -81,7 +94,7 @@ STACKS = [
         ],
     },
     {
-        "key": "pipeline", "title": "Pipelines · ZenML", "phase": 3,
+        "key": "pipeline", "group": "build", "title": "Pipelines · ZenML", "phase": 3,
         "available": True, "always_on": False,
         "description": "Orchestrate ingest → preprocess → train → evaluate → register (pluggable stack).",
         "services": ["zenml"],
@@ -90,7 +103,7 @@ STACKS = [
         ],
     },
     {
-        "key": "cicd", "title": "CI/CD · Gitea Actions", "phase": 4,
+        "key": "cicd", "group": "ship", "title": "CI/CD · Gitea Actions", "phase": 4,
         "available": True, "always_on": False,
         "description": "Local git + Actions runner: train-on-push → register model.",
         "services": ["gitea", "act-runner"],
@@ -99,7 +112,7 @@ STACKS = [
         ],
     },
     {
-        "key": "serve", "title": "Serve · BentoML + Gradio", "phase": 5,
+        "key": "serve", "group": "ship", "title": "Serve · BentoML + Gradio", "phase": 5,
         "available": True, "always_on": False,
         "description": "Real-time inference endpoint (loads from the MLflow registry) + a Gradio playground.",
         "services": ["inference", "playground"],
@@ -109,7 +122,7 @@ STACKS = [
         ],
     },
     {
-        "key": "vision", "title": "Vision · Camera bridge", "phase": 6,
+        "key": "vision", "group": "ship", "title": "Vision · Camera bridge", "phase": 6,
         "available": False, "always_on": False,
         "description": "Host-native camera bridge (MJPEG/RTSP + Redis) with a container consumer.",
         "services": ["frame-consumer"], "links": [],

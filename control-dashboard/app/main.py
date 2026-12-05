@@ -23,7 +23,7 @@ from pathlib import Path
 from . import docker_ctl as dc
 from . import ops
 from . import vault
-from .stacks import ALWAYS_ON_SERVICES, CONTAINER_NAME, SERVICE_STACK, SETUP_JOBS, STACKS
+from .stacks import ALWAYS_ON_SERVICES, CONTAINER_NAME, GROUPS, ORDER, SERVICE_STACK, SETUP_JOBS, STACKS
 
 # services this API is allowed to control: real stack services + one-shot jobs.
 # Prevents an unvalidated URL segment from reaching `docker compose` (a caller
@@ -282,12 +282,14 @@ def api_stacks() -> JSONResponse:
             })
         stacks_out.append({
             "key": s["key"], "title": s["title"], "phase": s["phase"],
+            "group": s.get("group", "ship"), "order": ORDER.index(s["key"]) if s["key"] in ORDER else 99,
             "available": s["available"], "always_on": s["always_on"],
             "description": s["description"], "links": s["links"],
             "services": svc_out, "running": running, "total": len(s["services"]),
         })
     return JSONResponse({
         "stacks": stacks_out,
+        "groups": GROUPS,
         "services": _live_services(),          # flat map for the live patcher
         "setup_jobs": _setup_jobs(),
         "stacks_state": _stacks_state(),
