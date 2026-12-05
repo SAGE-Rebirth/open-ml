@@ -1,9 +1,13 @@
 # Native arm64 ZenML server (the official image is amd64-only → would run under
-# QEMU emulation on Apple Silicon). Pinned to the SAME version as the client in
-# the Jupyter image so REST client/server stay compatible.
-FROM python:3.12-slim
+# QEMU emulation on Apple Silicon). Unpinned like the Jupyter client — both are
+# rebuilt together by `make update`, so REST client/server versions match.
+# Python minor is held at the newest one ZenML supports (zenml requires
+# Python <3.15; `python:slim` floated to 3.15 and pip found no zenml at all).
+# Patch releases still float. Bump when zenml supports the next minor.
+ARG PYTHON_TAG=3.14-slim
+FROM python:${PYTHON_TAG}
 
-RUN pip install --no-cache-dir "zenml[server]==0.96.3" && rm -rf /root/.cache
+RUN pip install --no-cache-dir "zenml[server]" && rm -rf /root/.cache
 
 ENV ZENML_CONFIG_PATH=/zenml/.zenconfig \
     ZENML_CONTAINER=1 \

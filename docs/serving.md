@@ -26,7 +26,7 @@ mlflow.set_tracking_uri("http://mlflow:5000"); mlflow.set_experiment("serve-demo
 X, y = load_iris(return_X_y=True)
 with mlflow.start_run():
     clf = RandomForestClassifier().fit(X, y)
-    mlflow.sklearn.log_model(clf, "model", registered_model_name="serve-demo")
+    mlflow.sklearn.log_model(clf, name="model", registered_model_name="serve-demo")
 v = MlflowClient().search_model_versions("name='serve-demo'")[0].version
 MlflowClient().set_registered_model_alias("serve-demo", "champion", v)
 ```

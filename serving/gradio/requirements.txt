@@ -1,2 +1,3 @@
-gradio==5.9.1
-requests==2.32.3
+# unpinned on purpose — `make update` rebuilds with the newest releases
+gradio
+requests

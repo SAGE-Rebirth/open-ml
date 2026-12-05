@@ -10,10 +10,10 @@
 # One image serves both `minio` (server; `mc ready local` healthcheck) and
 # `minio-init` (bucket provisioning via `mc` + /bin/sh).
 # ============================================================================
-ARG GO_VERSION=1.24
-ARG ALPINE_VERSION=3.21
+ARG GO_TAG=alpine
+ARG ALPINE_VERSION=latest
 
-FROM golang:${GO_VERSION}-alpine AS build
+FROM golang:${GO_TAG} AS build
 ARG MINIO_RELEASE=RELEASE.2025-09-07T16-13-09Z
 ARG MC_RELEASE=RELEASE.2025-08-13T08-35-41Z
 RUN apk add --no-cache git

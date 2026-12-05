@@ -1,35 +1,34 @@
-# OpenML JupyterLab — client libraries.
-# Base image (scipy-notebook) already provides numpy, pandas, scikit-learn,
-# matplotlib, scipy, seaborn, jupyterlab. We add the ML/MLOps clients here.
+# OpenML JupyterLab — client libraries. UNPINNED on purpose: every rebuild
+# (`make update`) takes the newest release. Base image (scipy-notebook) already
+# provides numpy, pandas, scikit-learn, matplotlib, scipy, seaborn, jupyterlab.
+# NOTE: zenml here must match the zenml-server image — both are unpinned and
+# rebuilt together by `make update`, so they stay in lockstep.
 
 # storage / data
-boto3==1.35.90
-s3fs==2024.12.0
-minio==7.2.12
-pyarrow==18.1.0
-dvc[s3]==3.59.0
-# pin: pathspec 1.x drops the internal _DIR_MARK symbol that dvc 3.59 imports,
-# which breaks `dvc init/add`. 0.12.x is the last compatible line.
-pathspec==0.12.1
+boto3
+# floor (not a pin): newest boto3 needs a botocore newer than aiobotocore allows,
+# and without a floor pip "solves" it by backtracking s3fs to an ancient sdist
+# that can't build on new Python. The floor makes pip back off boto3 instead.
+s3fs>=2025.1
+minio
+pyarrow
+dvc[s3]
 
-# experiment tracking (client used from notebooks; servers live in later phases)
-mlflow==2.19.0
+# experiment tracking
+mlflow
 
-# deep learning (CPU wheels on arm64; GPU-heavy work runs natively on host)
-torch==2.5.1
-torchvision==0.20.1
+# deep learning: torch + torchvision are installed in the Dockerfile from the
+# PyTorch CPU index (PyPI's arm64 wheels now bundle CUDA: +8.6 GB, unusable here)
 
 # vision
-opencv-python-headless==4.10.0.84
+opencv-python-headless
 
 # telemetry / messaging
-prometheus-client==0.21.1
-redis==5.2.1
-aim==3.25.0
+prometheus-client
+redis
+# aim: installed best-effort in the Dockerfile (its aimrocks engine lags new
+# Python releases — it must not break the whole image build)
 
-# orchestration (Phase 3) — pinned to match the zenml-server image tag.
-# Core coexists cleanly with mlflow/dvc/aim; these two are the only extra deps
-# the mlflow + s3 integrations need (our mlflow/s3fs/boto3 already satisfy the rest).
-zenml==0.96.3
-python-rapidjson<1.15
+# orchestration (Phase 3) + the extras its mlflow/s3 integrations need
+zenml
 aws-profile-manager

@@ -272,8 +272,17 @@ def stack_phase(services: list[str], status: dict, key: str, always_on: bool) ->
         detail = op.to_dict()["last_line"]
     elif want:
         all_ok = len(running) == len(services) and not errors and not starting
+        # grace window: compose has just reported success but the cached docker
+        # snapshot can lag ~2 s — don't flash "needs attention" during a normal start
+        just_started = (op is not None and op.state == "succeeded" and op.ended is not None
+                        and op.action in ("up", "start", "restart") and time.time() - op.ended < 10)
         if all_ok:          # reality wins: a past failed op that has since been
             phase, detail = "running", "all services up"   # fixed is history
+        elif just_started and len(running) < len(services):
+            phase, detail = "starting", "containers are starting"
+            for s in services:
+                if diags[s]["level"] == "error":
+                    diags[s] = {"level": "warn", "problem": "starting", "hint": ""}
         elif op and op.state == "failed" and op.action in ("up", "start", "restart"):
             phase, detail = "failed", op.error_summary() or "start failed — see activity log"
         elif errors:

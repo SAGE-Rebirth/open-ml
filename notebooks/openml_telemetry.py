@@ -161,7 +161,13 @@ class TrainingRun:
             return _warn("cannot register model: MLflow unavailable")
         try:
             mod = getattr(self._mlflow, flavor)
-            info = mod.log_model(model, artifact_path="model",
+            # MLflow 3: PyTorch defaults to the "pt2" export format, which needs
+            # an input_example — without one log_model fails. Use "pickle" unless
+            # the caller supplies an example or chooses a format explicitly.
+            if flavor == "pytorch" and "input_example" not in kwargs:
+                kwargs.setdefault("serialization_format", "pickle")
+            # MLflow 3 renamed artifact_path= → name=
+            info = mod.log_model(model, name="model",
                                  registered_model_name=name, **kwargs)
             print(f"[openml_telemetry] registered '{name}' -> {info.model_uri}")
             return info

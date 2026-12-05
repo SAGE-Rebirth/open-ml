@@ -95,6 +95,9 @@ make down      # remove containers, keep volumes
 make prune     # reclaim disk (build cache, dangling images, unused volumes)
 make nuke      # DANGER: containers+CI jobs, volumes (DATA), images, build cache (prompts; CONFIRM=yes)
 make config    # validate merged compose config
+make update    # pull newest images + rebuild all + pg-upgrade + restart (versions float)
+make pg-upgrade # migrate postgres data after a major bump (dump→restore, keeps old)
+make clean-images # drop superseded OpenML images (by repository; --dry-run via script)
 ```
 
 The console starts a stack with `docker compose up -d --build <services>` and
@@ -127,6 +130,16 @@ passphrase per vault (nothing pre-provisioned).
 
 FastAPI + docker-py + a single vanilla-JS/CSS page (`static/index.html`, no
 framework, no CDN).
+- **Design system** (2026-12-05 redesign): tokens at the top of
+  `static/index.html`. Dark "ink navy" + light "porcelain" themes follow the
+  OS (`prefers-color-scheme`); native macOS type (SF Pro Rounded display, SF
+  Pro text, 15 px base). Status colours are only for status; each stack has an
+  identity hue (`--s-<key>`) used in exactly two places — its segment in the
+  header **memory meter (split by stack)** and its card swatch. Inline SVG
+  icons (no emoji/CDN), CSS `.spinner` (rotates itself only). Stacks with >5
+  services fold to 4 rows; a hidden service with an error auto-expands it.
+  Start grace window (10 s after a successful op) prevents a false
+  "Needs attention" flash while the docker snapshot catches up.
 - **One background poller** refreshes a cached snapshot; all HTTP handlers read
   the cache → the docker socket can never wedge `/api/stacks` or the SSE stream.
 - Discovers containers by label `openml.managed=true`, groups by `openml.stack`
@@ -214,7 +227,8 @@ docs/                      # architecture, macos-constraints, reliability, label
 - **node-exporter**: `rslave` propagation on `/` is rejected by the VM → mount
   `/proc` + `/sys` read-only instead.
 - **ZenML server image is amd64-only** → we build a native arm64 image; the
-  client (`zenml==0.96.3` in jupyter) must match the server version. Server runs
+  client (`zenml` in jupyter) must match the server version — both unpinned and
+  rebuilt together by `make update` (verified 0.99.0 ↔ 0.99.0). Server runs
   SQLite single-worker with `NO_AUTH`; `zenml/entrypoint.sh` seeds the default
   user (the app doesn't, so NO_AUTH otherwise 500s on a fresh DB). From a
   notebook, run `zenml init` first (no `__file__` for flavor source root); the
@@ -223,16 +237,10 @@ docs/                      # architecture, macos-constraints, reliability, label
   works via `docker exec` into the running gitea (not a standalone CLI).
   act-runner registers via **env vars** (`GITEA_RUNNER_REGISTRATION_TOKEN_FILE`),
   not `--instance` flags. Job containers join `openml_net` via the runner config.
-- **DVC 3.59** breaks on `pathspec` 1.x → pinned `pathspec==0.12.1`.
-- **sklearn 1.6 vs MLflow autolog** — the Jupyter base ships scikit-learn 1.6.0;
-  MLflow 2.19 autolog prints an "unsupported version (≤1.5.2)" *warning* but works.
-  Left as-is on purpose (downgrading the base image risks conflicts); the
-  `ci-runner` image pins 1.5.2. Monitor if a future MLflow/sklearn combo breaks.
 - **Label Studio**: uses **Local Storage** on the shared `workspace` volume, not
   S3 — MinIO presigned URLs use the internal `minio` host the browser can't
   resolve (split-horizon).
-- **BentoML on py3.12-slim**: its `fs` dep imports `pkg_resources`; slim doesn't
-  ship it and **setuptools≥81 removed it** → pin `setuptools<81`. BentoML emits
+- **BentoML** emits
   `bentoml_service_*` Prometheus metrics (the Serving dashboard uses those, not
   `openml_inference_*`). It serves `/predict` and `/metrics` on the same port.
 - **Cross-profile `depends_on` breaks `up`**: e.g. `inference` (serve) must NOT
@@ -257,8 +265,8 @@ docs/                      # architecture, macos-constraints, reliability, label
 - **`redis_exporter` is `FROM scratch`** — no shell/wget, so a Docker healthcheck
   can't run (it reports `unhealthy` on a working service). Leave it with no
   healthcheck; its liveness is the Prometheus `redis` target (`up == 1`).
-- **MLflow spawns gunicorn workers = CPU count** (~750 MB idle on a 10-CPU VM).
-  Pin `mlflow server --workers 2` → ~350 MB, plenty for one user.
+- **MLflow spawns workers = CPU count** unless told otherwise → keep
+  `mlflow server --workers 2`.
 - **Pushgateway is batch-only.** It is empty at idle *by design* — the telemetry
   helper pushes live gauges *during* a run and deletes the group on exit
   (`notebooks/openml_telemetry.py`). Continuous services are **scraped**, not
@@ -287,6 +295,59 @@ docs/                      # architecture, macos-constraints, reliability, label
   compose output, so reproduce with `docker compose -p openml up -d <svc>`.
   `make check` now warns about non-docker listeners on any `*_PORT` in `.env`.
   Fix by changing that `*_PORT` in `.env` (internal traffic uses `svc:port`).
+
+## Floating versions (since 2026-12-05) — read before `make update`
+
+Every image is `:latest` (or `postgres:alpine`/`redis:alpine`) and every Python
+dep is unpinned — chosen by the owner over exact pins. Plain `make up` never
+re-pulls an existing tag; **`make update`** pulls, rebuilds on the newest
+bases, runs `make pg-upgrade`, and restarts what was running. Backups of the
+2026-12-05 upgrade: `backups/pg-16-to-19-*.sql` (+ old cluster kept inside the
+`pgdata` volume as `old-16-*/`). Expect a new major to break something — the
+fixes below are the ones the 2026-12-05 jump (Postgres 16→19, MLflow 2→3,
+Prometheus 2→3, Grafana 11→13, Python 3.12→3.15…) needed:
+
+- **Postgres**: fixed `PGDATA=/var/lib/postgresql/data` with the volume at
+  `/var/lib/postgresql` (pg ≥18 layout). A new major then *refuses* the old
+  data (loud) instead of silently starting empty in a new per-major dir →
+  run **`make pg-upgrade`** (`scripts/pg-upgrade.sh`: dump with old major →
+  restore into new, old cluster kept, restore errors abort).
+- **MLflow 3**: `mlflow/entrypoint.sh` runs `mlflow db upgrade` on every start
+  (skips on an empty DB). Needs `psycopg[binary]` (SQLAlchemy ≥2.1 maps
+  `postgresql://` to psycopg 3). `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false` —
+  the default Huey job executor OOM-looped the container even at 2 GB (now
+  ~785 MB, cap 1.5 GB). `--allowed-hosts mlflow,…localhost…` — its DNS-rebinding
+  guard otherwise 403s every container calling `http://mlflow:5000`.
+  `log_model(name=…)` replaces `artifact_path`; PyTorch defaults to `pt2`
+  (needs `input_example`) → telemetry helper uses `serialization_format=
+  "pickle"` without one; sklearn saves via **skops** and rejects tree models
+  unless `skops_trusted_types=["sklearn.tree._tree.Tree"]` (seed does this).
+- **Python floats ahead of the ecosystem**: `python:slim` hit 3.15 and pip
+  found *no* zenml (requires <3.15) → `zenml/Dockerfile` holds
+  `PYTHON_TAG=3.14-slim` (patches float). Bump when zenml supports it.
+- **Aim client** is best-effort in Jupyter: `aimrocks` 0.5.2 ships wheels only
+  to cp312; the base is py3.14 → skipped with a build WARNING; the telemetry
+  helper already degrades to MLflow + Grafana. Aim *server* is unaffected.
+- **`s3fs>=2025.1` floor** in jupyter requirements: without it pip resolves the
+  boto3/aiobotocore conflict by backtracking s3fs to an ancient sdist that
+  can't build on new Python. (A floor, not a pin.)
+- **torch from the CPU index** (`--index-url …/whl/cpu`, in the Dockerfile):
+  PyPI's linux-aarch64 torch now bundles CUDA → Jupyter image 15.1 GB vs 8.1 GB.
+- **Old images survived `make nuke`**: `compose down --rmi all` only removes the
+  tags the *current* compose file names, so after the pin→`:latest` switch every
+  old tag (grafana:11.4.0, …) was invisible to it. `scripts/clean-images.sh`
+  matches by **repository** (compose images + Dockerfile bases + postgres):
+  `--all` in `make nuke`, `--stale` in `make update` / `make clean-images`
+  (only versions no container uses), `--dry-run` to preview. Other projects'
+  images are never touched.
+- **Every rebuild changed the image ID** (BuildKit default provenance
+  attestation) → tags moved, containers were left on untagged IDs, superseded
+  images piled up. `BUILDX_NO_DEFAULT_ATTESTATIONS=1` is exported by the
+  Makefile and set in the console's env (it runs `up --build` on toggles):
+  rebuilds are now byte-identical when cached (verified: same ID twice).
+- **Build one image at a time when debugging**: a single failure in a parallel
+  `compose build` cancels the rest (and a transient quay.io DNS failure looks
+  like a build error).
 
 ## Locked architecture decisions
 

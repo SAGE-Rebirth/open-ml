@@ -3,6 +3,10 @@
 # ============================================================================
 SHELL := /bin/bash
 export OPENML_PROJECT_DIR := $(shell pwd)
+# Deterministic builds: BuildKit's default provenance attestation gives every
+# rebuild a NEW image ID even when fully cached → the tag moves, running
+# containers are left on an untagged ID, and superseded images pile up.
+export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 
 # Every target that talks to compose should see ALL profiles where it matters
 # (stop/logs/ps/down); plain `docker compose` only sees the core services.
@@ -67,6 +71,33 @@ build: $(ENV_FILE) check ## Build local images (core: dashboard + minio, and jup
 	$(COMPOSE) build
 	$(COMPOSE) build jupyter
 
+# Images float on :latest / unpinned packages, but plain `up` never re-pulls a
+# tag it already has — so "latest" only moves when you run this.
+.PHONY: update
+update: $(ENV_FILE) check ## Pull newest images, rebuild all on newest bases, migrate Postgres, restart
+	@running=$$($(COMPOSE_ALL) ps --services --status running 2>/dev/null | tr '\n' ' '); \
+	  echo "→ pulling newest service images…"; \
+	  $(COMPOSE_ALL) pull --ignore-buildable --ignore-pull-failures --quiet; \
+	  echo "→ rebuilding local images on newest base images + packages (can take a while)…"; \
+	  $(COMPOSE_ALL) build --pull || exit 1; \
+	  echo "→ checking Postgres major version…"; \
+	  bash scripts/pg-upgrade.sh || exit 1; \
+	  echo "→ restarting core + previously running services on the new images…"; \
+	  $(COMPOSE) up -d && { [ -z "$$running" ] || $(COMPOSE) up -d $$running; }; \
+	  echo "→ removing superseded OpenML images (old versions no container uses)…"; \
+	  bash scripts/clean-images.sh --stale; \
+	  echo "✔ updated — run 'make health'"
+
+# images are matched by REPOSITORY, so old versions (e.g. grafana:11.4.0 after
+# moving to :latest) are found too; other projects' images are never touched
+.PHONY: clean-images
+clean-images: check ## Remove superseded OpenML images (old versions no container uses)
+	@bash scripts/clean-images.sh --stale
+
+.PHONY: pg-upgrade
+pg-upgrade: check ## Migrate Postgres data to the image's major version (dump → restore, keeps old copy)
+	@bash scripts/pg-upgrade.sh
+
 .PHONY: ps
 ps: check ## Show status of all OpenML containers
 	$(COMPOSE_ALL) ps -a
@@ -116,5 +147,7 @@ nuke: check ## DANGER: remove ALL OpenML containers, volumes (data!), images + b
 	$(COMPOSE_ALL) down --volumes --rmi all --remove-orphans
 	@vols=$$(docker volume ls -q --filter label=com.docker.compose.project=openml); \
 	  if [ -n "$$vols" ]; then echo "removing leftover volumes: $$vols"; docker volume rm $$vols >/dev/null; fi
+	@echo "→ removing every OpenML image, any tag (incl. old versions + build bases)…"
+	@bash scripts/clean-images.sh --all
 	docker builder prune -af
 	@echo "✔ OpenML wiped (kept .env + repo files). 'make up' rebuilds from scratch."

@@ -1,7 +1,7 @@
 # Docker CLI + compose/buildx plugins (multi-arch: works on Apple Silicon)
-FROM docker:27-cli AS cli
+FROM docker:cli AS cli
 
-FROM python:3.12-slim
+FROM python:slim
 # bring in the docker CLI and its compose/buildx plugins
 COPY --from=cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins

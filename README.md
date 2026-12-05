@@ -314,6 +314,9 @@ Always run `make` from the repo root (it exports `OPENML_PROJECT_DIR=$(pwd)`, wh
 | `make config` | Validate & render the merged compose config |
 | `make prune` | Reclaim disk (build cache, dangling images, unused volumes) |
 | `make nuke` | **DANGER:** remove **all** OpenML containers (incl. CI job containers), volumes (wipes data), images and build cache — asks you to type `nuke` (or `CONFIRM=yes`). Keeps `.env` and repo files. |
+| `make update` | Pull newest images, rebuild everything on the newest bases/packages, migrate Postgres if its major changed, restart what was running |
+| `make clean-images` | Remove superseded OpenML images (old versions no container uses; other projects untouched) |
+| `make pg-upgrade` | Move Postgres data to the image's major version (dump → restore, old copy kept) |
 | `make check` | Preflight: Docker running? VM memory ≥ 12 GB? (runs before every target) |
 | `make health` | Health sweep of every managed container; fails if any is unhealthy |
 | `make help` | List all targets |

@@ -44,7 +44,7 @@ services:
   # ==========================================================================
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:alpine
     container_name: openml-postgres
     mem_limit: 1g
     restart: unless-stopped
@@ -52,10 +52,16 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-openml}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openml}
       POSTGRES_DB: ${POSTGRES_DB:-openml}
+      # Floating `postgres:alpine` + a FIXED data dir (not the image's per-major
+      # /var/lib/postgresql/<major>/docker default): after a major bump the new
+      # server REFUSES the old data loudly instead of silently starting empty.
+      # Fix with `make pg-upgrade` (dump with old major → restore into new).
+      PGDATA: /var/lib/postgresql/data
     ports:
       - "${BIND_HOST:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # postgres ≥18 images declare VOLUME /var/lib/postgresql (not .../data)
+      - pgdata:/var/lib/postgresql
     networks: [openml_net]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-openml} -d ${POSTGRES_DB:-openml}"]
@@ -135,7 +141,7 @@ services:
 
   # one-shot: create per-service databases (idempotent), then exit
   db-init:
-    image: postgres:16-alpine
+    image: postgres:alpine
     container_name: openml-db-init
     mem_limit: 256m
     depends_on:
@@ -157,14 +163,14 @@ services:
     # only a psql client — a named volume at the postgres image's VOLUME path
     # keeps it compose-managed instead of an orphan anonymous volume
     volumes:
-      - dbinitscratch:/var/lib/postgresql/data
+      - dbinitscratch:/var/lib/postgresql
     labels:
       <<: *default-labels
       openml.stack: "core"
       openml.service: "db-init"
 
   redis:
-    image: redis:7-alpine
+    image: redis:alpine
     container_name: openml-redis
     mem_limit: 256m
     restart: unless-stopped
@@ -197,6 +203,9 @@ services:
       OPENML_PROJECT_DIR: ${OPENML_PROJECT_DIR:-/project}
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-openml}
       OPENML_VM_MEM_GB: ${OPENML_VM_MEM_GB:-12}
+      # the console runs `docker compose up --build` when you toggle a stack —
+      # keep those builds deterministic too (see Makefile)
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
       # vault storage (envelope-encrypted secrets live in Postgres; DEK only in RAM)
       OPENML_PG_DSN: postgresql://${POSTGRES_USER:-openml}:${POSTGRES_PASSWORD:-openml}@postgres:5432/${POSTGRES_DB:-openml}
       # port map passed through so the UI can build clickable links
@@ -300,7 +309,7 @@ services:
   # ==========================================================================
 
   label-studio:
-    image: heartexlabs/label-studio:1.13.1
+    image: heartexlabs/label-studio:latest
     container_name: openml-label-studio
     profiles: ["label"]
     restart: unless-stopped
@@ -448,7 +457,7 @@ services:
   # ==========================================================================
 
   gitea:
-    image: gitea/gitea:1.22
+    image: gitea/gitea:latest
     container_name: openml-gitea
     profiles: ["cicd"]
     restart: unless-stopped
@@ -498,7 +507,7 @@ services:
   # inside the running gitea container — so we `docker exec` into it rather than
   # run a standalone gitea CLI (which would fail with a connection error).
   gitea-init:
-    image: docker:27-cli
+    image: docker:cli
     container_name: openml-gitea-init
     mem_limit: 256m
     profiles: ["cicd"]
@@ -547,7 +556,7 @@ services:
       openml.service: "ci-runner"
 
   act-runner:
-    image: gitea/act_runner:0.2.11
+    image: gitea/act_runner:latest
     container_name: openml-act-runner
     profiles: ["cicd"]
     restart: unless-stopped
@@ -625,7 +634,7 @@ services:
       context: ./mlflow
     image: openml/mlflow:latest
     container_name: openml-mlflow
-    mem_limit: 1g
+    mem_limit: ${MLFLOW_MEM_LIMIT:-1536m}
     profiles: ["track"]
     restart: unless-stopped
     depends_on:
@@ -636,13 +645,23 @@ services:
     # --workers 2: MLflow's gunicorn otherwise spawns one worker PER CPU (10 on
     # this VM), each loading the whole app → ~750MB idle. Two workers is plenty
     # for a single-user server and cuts idle RAM by ~2-3x.
+    # --allowed-hosts: MLflow 3's DNS-rebinding guard only accepts localhost by
+    # default → containers calling http://mlflow:5000 got 403 "Invalid Host
+    # header". Allow the compose service name + localhost (host browser), only.
     command: >
       mlflow server
       --host 0.0.0.0 --port 5000
       --workers 2
       --backend-store-uri postgresql://${POSTGRES_USER:-openml}:${POSTGRES_PASSWORD:-openml}@postgres:5432/mlflow
       --default-artifact-root s3://mlflow/
+      --allowed-hosts "mlflow,mlflow:5000,localhost,localhost:*,127.0.0.1,127.0.0.1:*"
     environment:
+      # MLflow 3 starts a Huey job executor (GenAI scorers / eval jobs) by
+      # default; its worker processes pushed the container past 2 GB and got it
+      # OOM-killed in a loop. OpenML uses tracking + registry only → off.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      # read by mlflow/entrypoint.sh to run `mlflow db upgrade` before starting
+      MLFLOW_BACKEND_STORE_URI: postgresql://${POSTGRES_USER:-openml}:${POSTGRES_PASSWORD:-openml}@postgres:5432/mlflow
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
@@ -660,7 +679,7 @@ services:
       openml.service: "mlflow"
 
   aim:
-    image: aimstack/aim:3.25.0
+    image: aimstack/aim:latest
     container_name: openml-aim
     mem_limit: 1g
     profiles: ["track"]
@@ -694,7 +713,7 @@ services:
   # ==========================================================================
 
   prometheus:
-    image: prom/prometheus:v2.55.1
+    image: prom/prometheus:latest
     container_name: openml-prometheus
     mem_limit: 1g
     profiles: ["monitor"]
@@ -719,7 +738,7 @@ services:
       openml.service: "prometheus"
 
   grafana:
-    image: grafana/grafana:11.4.0
+    image: grafana/grafana:latest
     container_name: openml-grafana
     mem_limit: 512m
     profiles: ["monitor"]
@@ -748,7 +767,7 @@ services:
       openml.service: "grafana"
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    image: gcr.io/cadvisor/cadvisor:latest
     container_name: openml-cadvisor
     mem_limit: 256m
     profiles: ["monitor"]
@@ -781,7 +800,7 @@ services:
       openml.service: "cadvisor"
 
   node-exporter:
-    image: prom/node-exporter:v1.8.2
+    image: prom/node-exporter:latest
     container_name: openml-node-exporter
     mem_limit: 128m
     profiles: ["monitor"]
@@ -810,7 +829,7 @@ services:
       openml.service: "node-exporter"
 
   pushgateway:
-    image: prom/pushgateway:v1.10.0
+    image: prom/pushgateway:latest
     container_name: openml-pushgateway
     mem_limit: 128m
     profiles: ["monitor"]
@@ -841,7 +860,7 @@ services:
 
   # Postgres internals: connections, commits/rollbacks, deadlocks, DB sizes.
   postgres-exporter:
-    image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0
+    image: quay.io/prometheuscommunity/postgres-exporter:latest
     container_name: openml-postgres-exporter
     mem_limit: 128m
     profiles: ["monitor"]
@@ -865,7 +884,7 @@ services:
 
   # Redis internals: memory, ops/sec, keyspace hits/misses, connected clients.
   redis-exporter:
-    image: oliver006/redis_exporter:v1.67.0
+    image: oliver006/redis_exporter:latest
     container_name: openml-redis-exporter
     mem_limit: 128m
     profiles: ["monitor"]
@@ -889,7 +908,7 @@ services:
   # gitea, the console itself). This is what makes "the whole platform is
   # monitored" true even for services that don't export their own metrics.
   blackbox-exporter:
-    image: prom/blackbox-exporter:v0.25.0
+    image: prom/blackbox-exporter:latest
     container_name: openml-blackbox-exporter
     mem_limit: 128m
     profiles: ["monitor"]

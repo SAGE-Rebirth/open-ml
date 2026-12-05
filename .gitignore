@@ -25,3 +25,4 @@ notebooks/.zen/
 
 # OS
 .DS_Store
+backups/

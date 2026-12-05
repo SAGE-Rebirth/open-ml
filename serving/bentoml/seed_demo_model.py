@@ -63,7 +63,13 @@ def main() -> int:
     X, y = load_iris(return_X_y=True)
     with mlflow.start_run(run_name="seed-demo-model"):
         clf = RandomForestClassifier(random_state=0).fit(X, y)
-        info = mlflow.sklearn.log_model(clf, "model", registered_model_name=MODEL_NAME)
+        # MLflow ≥3.x saves sklearn models with skops (safe format) and refuses
+        # tree models unless their node type is explicitly trusted. We trained
+        # this model ourselves, so trust exactly that one type (not pickle).
+        info = mlflow.sklearn.log_model(
+            clf, name="model", registered_model_name=MODEL_NAME,
+            skops_trusted_types=["sklearn.tree._tree.Tree"],
+        )
     version = info.registered_model_version
     client.set_registered_model_alias(MODEL_NAME, ALIAS, version)
     print(f"OpenML seed: registered {MODEL_NAME} v{version} and set @{ALIAS}.")
