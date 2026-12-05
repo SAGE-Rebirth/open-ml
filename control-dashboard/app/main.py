@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from pathlib import Path
 
 from . import docker_ctl as dc
+from . import ops
 from . import vault
 from .stacks import ALWAYS_ON_SERVICES, CONTAINER_NAME, SERVICE_STACK, SETUP_JOBS, STACKS
 
@@ -45,6 +46,14 @@ def _refresh_blocking() -> dict:
         "vm": dc.vm_mem_bytes(),
         "ts": time.time(),
     }
+
+
+def _refresh_now() -> None:
+    """Synchronous refresh, called from op threads when an operation ends."""
+    SNAPSHOT.update(_refresh_blocking())
+
+
+ops.ON_DONE = _refresh_now
 
 
 async def _refresh() -> None:
@@ -161,8 +170,23 @@ def _setup_jobs() -> list:
             outcome = "pending"
         else:
             outcome = state
-        out.append({"service": job["service"], "label": job["label"], "outcome": outcome})
+        diag = ops.diagnose(job["service"], st or None, False) if st else None
+        if diag and outcome == "failed" and not diag["problem"]:
+            diag["problem"] = f"exited with code {st.get('exit_code')}"
+        out.append({"service": job["service"], "label": job["label"], "outcome": outcome,
+                    "exit_code": st.get("exit_code"), "container": job["container"],
+                    "problem": (diag or {}).get("problem", ""),
+                    "hint": (diag or {}).get("hint", "")})
     return out
+
+
+def _stacks_state() -> dict:
+    """Per-stack desired/actual phase + per-service diagnostics + last operation."""
+    status = SNAPSHOT["status"]
+    return {
+        s["key"]: ops.stack_phase(s["services"], status, s["key"], s["always_on"])
+        for s in STACKS if s["available"]
+    }
 
 
 def _used_mem() -> float:
@@ -266,18 +290,28 @@ def api_stacks() -> JSONResponse:
         "stacks": stacks_out,
         "services": _live_services(),          # flat map for the live patcher
         "setup_jobs": _setup_jobs(),
+        "stacks_state": _stacks_state(),
         "vm_mem_bytes": SNAPSHOT["vm"],
         "used_mem_bytes": _used_mem(),
     })
 
 
+def _start_op(key: str, action: str, target: str, args: list[str]) -> dict:
+    try:
+        op = ops.start(key, action, target, args)
+    except ops.Busy as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True, "op": op.to_dict()}
+
+
 @app.post("/api/stack/{key}/up")
 def api_stack_up(key: str) -> dict:
+    """Start a stack in the BACKGROUND; progress via /api/stack/{key}/op + SSE."""
     s = _stack_by_key(key)
     if not s["available"]:
         raise HTTPException(status_code=409, detail=f"{key} arrives in phase {s['phase']}")
-    ok, log = dc.stack_up(s["services"])
-    return {"ok": ok, "log": log}
+    ops.set_desired(key, True)      # the toggle stays ON even if the start fails
+    return _start_op(key, "up", s["title"], ["up", "-d", "--build", *s["services"]])
 
 
 @app.post("/api/stack/{key}/down")
@@ -285,8 +319,19 @@ def api_stack_down(key: str) -> dict:
     s = _stack_by_key(key)
     if s["always_on"]:
         raise HTTPException(status_code=409, detail="core stack cannot be stopped")
-    ok, log = dc.stack_stop(s["services"])
-    return {"ok": ok, "log": log}
+    ops.set_desired(key, False)
+    return _start_op(key, "down", s["title"], ["stop", *s["services"]])
+
+
+@app.get("/api/stack/{key}/op")
+def api_stack_op(key: str) -> dict:
+    """Full output of the latest operation for a stack (or a setup job: job:<svc>)."""
+    if not key.startswith("job:"):
+        _stack_by_key(key)
+    op = ops.latest(key)
+    if op is None:
+        raise HTTPException(status_code=404, detail="no operation has run for this stack yet")
+    return op.to_dict(full=True)
 
 
 @app.post("/api/service/{service}/{action}")
@@ -306,8 +351,30 @@ def api_service_action(service: str, action: str) -> dict:
             status_code=409,
             detail=f"{service} is core infrastructure and can't be stopped (restart is allowed)",
         )
-    ok, log = dc.service_action(service, action)
-    return {"ok": ok, "log": log}
+    key = SERVICE_STACK.get(service, f"job:{service}")
+    args = {"start": ["up", "-d", service], "stop": ["stop", service],
+            "restart": ["restart", service]}[action]
+    return _start_op(key, action, service, args)
+
+
+_LOGGABLE = CONTROLLABLE | set(dc.PROTECTED)
+
+
+@app.get("/api/service/{service}/logs")
+def api_service_logs(service: str, tail: int = 300) -> PlainTextResponse:
+    """Last N log lines of a service's container (stdout+stderr, timestamped)."""
+    if service not in _LOGGABLE:
+        raise HTTPException(status_code=404, detail=f"unknown service: {service}")
+    tail = max(10, min(int(tail), 5000))
+    name = (SNAPSHOT["status"].get(service) or {}).get("name") \
+        or CONTAINER_NAME.get(service) \
+        or next((j["container"] for j in SETUP_JOBS if j["service"] == service), f"openml-{service}")
+    try:
+        text = dc.container_logs(name, tail)
+    except Exception as exc:  # container absent / daemon error → say so, don't 500
+        raise HTTPException(status_code=404, detail=f"no logs for {name}: {exc}")
+    return PlainTextResponse(text or "(container has produced no output yet)",
+                             headers={"Cache-Control": "no-store"})
 
 
 # --------------------------------------------------------------------------- #
@@ -467,6 +534,7 @@ async def api_stream_stats() -> StreamingResponse:
             payload = {
                 "services": _live_services(),
                 "setup_jobs": _setup_jobs(),
+                "stacks_state": _stacks_state(),
                 "vm_mem_bytes": SNAPSHOT["vm"],
                 "used_mem_bytes": _used_mem(),
             }
@@ -476,7 +544,7 @@ async def api_stream_stats() -> StreamingResponse:
                 yield f"data: {blob}\n\n"
             else:
                 yield ": keepalive\n\n"
-            await asyncio.sleep(2)
+            await asyncio.sleep(1)   # 1s: live op progress
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache"})

@@ -308,12 +308,14 @@ Always run `make` from the repo root (it exports `OPENML_PROJECT_DIR=$(pwd)`, wh
 | `make develop` | Start JupyterLab |
 | `make ps` | Status of everything (all profiles) |
 | `make logs S=jupyter` | Tail one service's logs |
-| `make build` | Build local images (dashboard + jupyter) |
-| `make stop` | Stop containers, keep data (frees RAM) |
+| `make build` | Build local images (dashboard + minio, and jupyter) |
+| `make stop` | Stop **all** stacks' containers, keep data (frees RAM) |
 | `make down` | Remove containers, keep volumes |
 | `make config` | Validate & render the merged compose config |
 | `make prune` | Reclaim disk (build cache, dangling images, unused volumes) |
-| `make nuke` | **DANGER:** remove containers **and** volumes (wipes data) |
+| `make nuke` | **DANGER:** remove **all** OpenML containers (incl. CI job containers), volumes (wipes data), images and build cache — asks you to type `nuke` (or `CONFIRM=yes`). Keeps `.env` and repo files. |
+| `make check` | Preflight: Docker running? VM memory ≥ 12 GB? (runs before every target) |
+| `make health` | Health sweep of every managed container; fails if any is unhealthy |
 | `make help` | List all targets |
 
 ### Direct docker compose
@@ -416,7 +418,8 @@ Per‑topic guides live in [`docs/`](docs/):
 | Prometheus shows old config after editing `prometheus.yml` | Single‑file bind mounts need a recreate: `docker compose up -d --force-recreate prometheus`. |
 | Pushgateway UI is empty | Expected — it's batch‑only, populated *during* a training run and cleared on exit. |
 | Everything feels slow / OOM | Too many stacks on. Stop what you're not using; watch the console's memory bar. |
-| Full reset | `make stop && make up` (keeps data) · `make nuke` (wipes data). |
+| `pull access denied for minio/minio` | MinIO stopped publishing community images. OpenML now builds MinIO from source (`minio/Dockerfile`, same pinned release) — pull the latest repo and `make up`. First build ≈ 1–2 min. |
+| Full reset | `make stop && make up` (keeps data) · `make nuke` (wipes data, images and build cache). |
 
 ---
 

@@ -31,6 +31,7 @@ volumes:
   giteashared:
   actrunner:
   vault:
+  consolestate:
 
 # --- reusable label anchors -------------------------------------------------
 x-openml-labels: &default-labels
@@ -67,9 +68,12 @@ services:
       openml.service: "postgres"
 
   minio:
-    # pinned (was :latest) — reproducibility + protects the `mc ready local`
-    # healthcheck from silent admin-API changes in a future MinIO release.
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    # MinIO no longer publishes community images (minio/minio + minio/mc were
+    # pulled from Docker Hub/quay) → built from source at the SAME pinned
+    # release (see minio/Dockerfile). Image bundles `mc` for the healthcheck.
+    build:
+      context: ./minio
+    image: openml/minio:RELEASE.2025-09-07T16-13-09Z
     container_name: openml-minio
     mem_limit: ${MINIO_MEM_LIMIT:-1g}
     restart: unless-stopped
@@ -100,8 +104,13 @@ services:
 
   # one-shot: create buckets, then exit
   minio-init:
-    # pinned by digest (was :latest) for reproducible bucket provisioning
-    image: minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+    # reuses the MinIO image built by the `minio` service (ships `mc` + sh).
+    # No `build:` here on purpose: two services building one tag re-tag it on
+    # every `up` (attestation digests differ) → minio gets recreated each time.
+    # `never` = don't try to pull it (it isn't on any registry); compose builds
+    # `minio` before creating this container.
+    image: openml/minio:RELEASE.2025-09-07T16-13-09Z
+    pull_policy: never
     container_name: openml-minio-init
     mem_limit: 256m
     depends_on:
@@ -218,6 +227,9 @@ services:
       - ${OPENML_PROJECT_DIR:-.}:${OPENML_PROJECT_DIR:-/project}
       # vault auto-unseal key file (only written if you enable auto-unseal)
       - vault:/vault
+      # console state: each stack's DESIRED on/off (so a failed start keeps
+      # its toggle ON + shows the error instead of silently flipping off)
+      - consolestate:/state
     # NOTE: no `working_dir` here — the app must run from its image WORKDIR
     # (/srv) so `uvicorn app.main:app` resolves. Compose commands the dashboard
     # issues set cwd=$OPENML_PROJECT_DIR explicitly (see app/docker_ctl.py).
@@ -355,6 +367,11 @@ services:
     # NOTE: no cross-profile depends_on (mlflow is in the `track` profile — a
     # depends_on would make `up inference` fail unless track is also named).
     # The Serve stack requires the Track stack to be on (see docs/serving.md).
+    # serve-seed is same-profile; `service_started` (not _completed) so a slow
+    # or absent MLflow never blocks inference — it lazy-loads the model anyway.
+    depends_on:
+      serve-seed:
+        condition: service_started
     environment:
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_S3_ENDPOINT_URL: http://minio:9000
@@ -373,6 +390,29 @@ services:
       <<: *default-labels
       openml.stack: "serve"
       openml.service: "inference"
+
+  # one-shot: register the demo model `serve-demo@champion` if it's missing
+  # (fresh platform / after `make nuke`), so Serve works out of the box.
+  # Idempotent — never touches an existing champion. Reuses the inference image
+  # (no `build:` here: two services building one tag re-tag it every `up`).
+  serve-seed:
+    image: openml/inference:latest
+    pull_policy: never
+    container_name: openml-serve-seed
+    profiles: ["serve"]
+    restart: "no"
+    mem_limit: 512m
+    command: ["python", "seed_demo_model.py"]
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+    networks: [openml_net]
+    labels:
+      <<: *default-labels
+      openml.stack: "serve"
+      openml.service: "serve-seed"
 
   # Gradio "test your endpoint" playground — calls the inference service.
   playground:

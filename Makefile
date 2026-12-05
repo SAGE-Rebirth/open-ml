@@ -4,6 +4,13 @@
 SHELL := /bin/bash
 export OPENML_PROJECT_DIR := $(shell pwd)
 
+# Every target that talks to compose should see ALL profiles where it matters
+# (stop/logs/ps/down); plain `docker compose` only sees the core services.
+COMPOSE     := docker compose
+COMPOSE_ALL := docker compose --profile "*"
+# Recommended Docker Desktop VM memory (CLAUDE.md: give the VM ~12–14 GB)
+MIN_VM_GB   ?= 12
+
 # Ensure a .env exists (copied from the example) before any compose call
 ENV_FILE := .env
 $(ENV_FILE):
@@ -14,49 +21,100 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 	  | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
+# --- preflight: fail fast with a useful message instead of a socket error ---
+.PHONY: check
+check: ## Preflight: Docker running? enough VM memory?
+	@command -v docker >/dev/null 2>&1 || { echo "✘ docker CLI not found — install Docker Desktop"; exit 1; }
+	@docker info >/dev/null 2>&1 || { \
+	  echo "✘ Docker daemon is not reachable (Docker Desktop quit? Mac slept?)"; \
+	  echo "  → run: open -a Docker   then wait ~30–60 s and retry"; exit 1; }
+	@mem=$$(docker info --format '{{.MemTotal}}' 2>/dev/null); \
+	  gb=$$(( mem / 1073741824 )); \
+	  if [ "$$gb" -lt "$(MIN_VM_GB)" ]; then \
+	    echo "⚠ Docker VM has ~$${gb} GB RAM; OpenML expects $(MIN_VM_GB)–14 GB (Docker Desktop → Settings → Resources)."; \
+	    echo "  Core runs fine; run only one or two extra stacks at a time."; \
+	  fi
+	@# host ports held by a NON-docker process → that stack's container can't bind
+	@[ -f $(ENV_FILE) ] || exit 0; command -v lsof >/dev/null 2>&1 || exit 0; \
+	  for kv in $$(grep -E '^[A-Z_]+_PORT=' $(ENV_FILE) | sed 's/[[:space:]]*#.*//'); do \
+	    var=$${kv%%=*}; port=$${kv#*=}; \
+	    owner=$$(lsof -nP -iTCP:$$port -sTCP:LISTEN 2>/dev/null | awk 'NR>1 && $$1 !~ /^com\.docke/ {print $$1"(pid "$$2")"; exit}'); \
+	    [ -n "$$owner" ] && echo "⚠ port $$port ($$var) is taken by $$owner — its stack won't start. Stop that process or set $$var=<free port> in .env"; \
+	  done; true
+
 .PHONY: up
-up: $(ENV_FILE) ## Start CORE stack (postgres, minio, redis, dashboard)
-	docker compose up -d --build
+up: $(ENV_FILE) check ## Start CORE stack (postgres, minio, redis, dashboard)
+	$(COMPOSE) up -d --build
 	@echo ""
 	@echo "  OpenML console:  http://localhost:$${DASHBOARD_PORT:-8080}"
 	@echo "  MinIO console:   http://localhost:$${MINIO_CONSOLE_PORT:-9001}"
 
 .PHONY: down
-down: ## Stop and remove ALL OpenML containers (keeps volumes/data)
-	docker compose --profile "*" down
+down: check ## Stop and remove ALL OpenML containers (keeps volumes/data)
+	$(COMPOSE_ALL) down
 
 .PHONY: stop
-stop: ## Stop everything but keep containers (fast restart, frees RAM)
-	docker compose stop
+stop: check ## Stop everything but keep containers (fast restart, frees RAM)
+	$(COMPOSE_ALL) stop
 
 .PHONY: develop
-develop: $(ENV_FILE) ## Start the develop stack (JupyterLab)
-	docker compose up -d --build jupyter
+develop: $(ENV_FILE) check ## Start the develop stack (JupyterLab)
+	$(COMPOSE) up -d --build jupyter
 	@echo "  JupyterLab:  http://localhost:$${JUPYTER_PORT:-8888}  (token: $${JUPYTER_TOKEN:-openml})"
 
 .PHONY: build
-build: ## Build local images (dashboard + jupyter)
-	docker compose build
+build: $(ENV_FILE) check ## Build local images (core: dashboard + minio, and jupyter)
+	$(COMPOSE) build
+	$(COMPOSE) build jupyter
 
 .PHONY: ps
-ps: ## Show status of all OpenML containers
-	docker compose --profile "*" ps
+ps: check ## Show status of all OpenML containers
+	$(COMPOSE_ALL) ps -a
+
+.PHONY: health
+health: check ## Health sweep: every managed container's status
+	@docker ps -a --filter label=openml.managed=true \
+	  --format 'table {{.Names}}\t{{.Status}}' | sort
+	@bad=$$(docker ps --filter label=openml.managed=true --filter health=unhealthy -q | wc -l | tr -d ' '); \
+	  [ "$$bad" = "0" ] && echo "✔ no unhealthy containers" || { echo "✘ $$bad unhealthy container(s)"; exit 1; }
 
 .PHONY: logs
-logs: ## Tail logs (usage: make logs S=jupyter)
-	docker compose logs -f $(S)
+logs: check ## Tail logs (usage: make logs S=jupyter)
+	$(COMPOSE_ALL) logs -f --tail=200 $(S)
 
 .PHONY: config
 config: $(ENV_FILE) ## Validate & render the merged compose config
-	docker compose --profile "*" config
+	$(COMPOSE_ALL) config
 
 .PHONY: prune
-prune: ## Reclaim disk: dangling images, stopped junk, unused build cache
+prune: check ## Reclaim disk: dangling images, stopped junk, unused build cache
 	docker builder prune -f
 	docker image prune -f
 	docker volume prune -f
 	@echo "reclaimed — run 'docker system df' to check"
 
+# Everything OpenML owns, and nothing else (other projects' containers, images
+# and volumes are never touched):
+#   1. Gitea Actions job containers (spawned by act-runner, not compose; labeled
+#      openml.project=openml via cicd/runner-config.yaml) + their anon volumes
+#   2. all compose containers (every profile), the network, every named volume,
+#      anonymous volumes attached to them, and every image the services use
+#      (locally built openml/* AND pulled ones like postgres, grafana, …)
+#   3. stray volumes still labeled as project `openml` (e.g. from services that
+#      were since removed from docker-compose.yml)
+#   4. the BuildKit build cache (it isn't per-project; it's only cache, so other
+#      projects just rebuild a bit slower next time)
+# Kept: your .env and everything in the repo (notebooks/, workspace/).
 .PHONY: nuke
-nuke: ## DANGER: remove containers AND volumes (wipes all data)
-	docker compose --profile "*" down -v
+nuke: check ## DANGER: remove ALL OpenML containers, volumes (data!), images + build cache
+	@if [ "$(CONFIRM)" != "yes" ]; then \
+	  read -r -p "This DELETES all OpenML data (postgres, minio, vault, ...), images and build cache. Type 'nuke' to continue: " ans; \
+	  [ "$$ans" = "nuke" ] || { echo "aborted"; exit 1; }; \
+	fi
+	@jobs=$$(docker ps -aq --filter label=openml.project=openml); \
+	  if [ -n "$$jobs" ]; then echo "removing CI job containers"; docker rm -fv $$jobs >/dev/null; fi
+	$(COMPOSE_ALL) down --volumes --rmi all --remove-orphans
+	@vols=$$(docker volume ls -q --filter label=com.docker.compose.project=openml); \
+	  if [ -n "$$vols" ]; then echo "removing leftover volumes: $$vols"; docker volume rm $$vols >/dev/null; fi
+	docker builder prune -af
+	@echo "✔ OpenML wiped (kept .env + repo files). 'make up' rebuilds from scratch."

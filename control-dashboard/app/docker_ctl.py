@@ -44,7 +44,10 @@ def list_managed() -> dict[str, dict]:
         if not svc:
             continue
         state = c.attrs.get("State", {}) or {}
-        health = (state.get("Health") or {}).get("Status")  # may be None
+        hstate = state.get("Health") or {}
+        health = hstate.get("Status")  # healthy | unhealthy | starting | None
+        hlog = hstate.get("Log") or []
+        last_probe = (hlog[-1].get("Output") or "").strip() if hlog else ""
         out[svc] = {
             "id": c.short_id,
             "name": c.name,
@@ -52,8 +55,23 @@ def list_managed() -> dict[str, dict]:
             "health": health,                 # healthy | unhealthy | starting | None
             "stack": labels.get("openml.stack"),
             "exit_code": state.get("ExitCode"),  # for one-shot setup jobs
+            # --- diagnostics: WHY a container isn't running / healthy ---
+            "error": (state.get("Error") or "").strip(),  # e.g. port bind failure
+            "oom_killed": bool(state.get("OOMKilled")),
+            "restart_count": int(c.attrs.get("RestartCount") or 0),
+            "started_at": state.get("StartedAt"),
+            "finished_at": state.get("FinishedAt"),
+            "health_output": last_probe[-400:],
+            "failing_streak": int(hstate.get("FailingStreak") or 0),
         }
     return out
+
+
+def container_logs(name: str, tail: int = 300) -> str:
+    """Last `tail` log lines (stdout+stderr, timestamped) of one container."""
+    c = client().containers.get(name)
+    raw = c.logs(stdout=True, stderr=True, tail=tail, timestamps=True)
+    return raw.decode("utf-8", errors="replace")
 
 
 def vm_mem_bytes() -> int:
@@ -141,6 +159,41 @@ def _compose(*args: str) -> tuple[bool, str]:
         return False, "timed out"
     ok = proc.returncode == 0
     return ok, (proc.stdout + proc.stderr).strip()[-4000:]
+
+
+def compose_stream(args: list[str], on_line, timeout: int = 900) -> int:
+    """Run `docker compose <args>` streaming each output line to on_line(str).
+
+    Returns the exit code (124 on timeout). Used by the background operation
+    runner (app/ops.py) so the UI can show compose progress live instead of
+    blocking one HTTP request for minutes and then showing 3 lines.
+    """
+    import threading
+
+    cmd = ["docker", "compose", "-p", PROJECT_NAME, "--progress", "plain", *args]
+    proc = subprocess.Popen(
+        cmd, cwd=PROJECT_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, bufsize=1, errors="replace",
+    )
+    fired = threading.Event()
+
+    def _kill() -> None:
+        fired.set()
+        proc.kill()
+
+    timer = threading.Timer(timeout, _kill)
+    timer.start()
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            on_line(line.rstrip("\n"))
+        rc = proc.wait()
+    finally:
+        timer.cancel()
+    if fired.is_set():
+        on_line(f"⚠ timed out after {timeout}s — killed")
+        return 124
+    return rc
 
 
 def stack_up(services: list[str]) -> tuple[bool, str]:

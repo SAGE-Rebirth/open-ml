@@ -30,6 +30,13 @@ def predict(sepal_length, sepal_width, petal_length, petal_width):
         response = requests.post(
             f"{INFERENCE_URL}/predict", json=payload, timeout=30
         )
+        if response.status_code == 503:
+            # inference is up but has no model yet — show its actionable reason
+            try:
+                reason = response.json().get("error", response.text)
+            except ValueError:
+                reason = response.text
+            return f"Model not ready: {reason}"
         response.raise_for_status()
         data = response.json()
         label = data["labels"][0]

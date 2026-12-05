@@ -162,4 +162,5 @@ SETUP_JOBS = [
     {"service": "db-init", "label": "Databases", "container": "openml-db-init"},
     {"service": "gitea-init", "label": "Gitea admin + runner token", "container": "openml-gitea-init"},
     {"service": "ci-runner", "label": "CI job image", "container": "openml-ci-runner"},
+    {"service": "serve-seed", "label": "Demo model", "container": "openml-serve-seed"},
 ]

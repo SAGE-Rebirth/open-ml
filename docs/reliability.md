@@ -71,5 +71,5 @@ make ps                       # what's up / restart counts
 docker logs openml-<svc>      # why something failed
 docker compose restart <svc>  # bounce one service
 make stop && make up          # clean bounce of everything (keeps data)
-make nuke                     # last resort: wipe containers AND volumes
+make nuke                     # last resort: wipe containers, volumes (data), images, build cache
 ```

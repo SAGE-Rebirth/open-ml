@@ -10,8 +10,12 @@ endpoint — SageMaker/Vertex "Endpoints" — plus a Gradio playground to test i
 
 ## Quick start
 
-The endpoint needs a model registered with the alias `champion`. The demo model
-(`serve-demo`, sklearn iris) is registered like this:
+The endpoint serves the model registered with the alias `champion`. **You don't
+have to do anything on a fresh platform:** the `serve-seed` one-shot job (runs
+whenever Serve starts; shows under *Setup jobs* in the console) registers the
+demo model `serve-demo` if it's missing, and never touches an existing champion.
+Until a model exists, `inference` stays up and `/predict` returns `503` with the
+reason; it picks the model up automatically (no restart). The seed is equivalent to:
 
 ```python
 import mlflow

@@ -87,11 +87,13 @@ which the console needs to run `docker compose` from inside its container).
 make up        # start CORE (postgres, minio, redis, control-dashboard) + build
 make develop   # start JupyterLab
 make ps        # status of everything (all profiles)
+make health    # health sweep of all managed containers (non-zero if unhealthy)
+make check     # preflight: daemon reachable + VM memory warning (auto-runs first)
 make logs S=jupyter
-make stop      # stop containers, keep data
+make stop      # stop containers of ALL profiles, keep data
 make down      # remove containers, keep volumes
 make prune     # reclaim disk (build cache, dangling images, unused volumes)
-make nuke      # DANGER: remove containers AND volumes
+make nuke      # DANGER: containers+CI jobs, volumes (DATA), images, build cache (prompts; CONFIRM=yes)
 make config    # validate merged compose config
 ```
 
@@ -131,6 +133,15 @@ framework, no CDN).
   (registry in `app/stacks.py`: `STACKS`, `CONTAINER_NAME`, `SETUP_JOBS`).
 - Exposes `/metrics` (per-container CPU/mem with name labels) — the **reliable**
   source on Docker Desktop, where cAdvisor can't resolve container names.
+- **Stack operations run in the background** (`app/ops.py`): start/stop/restart
+  return immediately; compose output streams into a per-stack ring buffer
+  (`GET /api/stack/{key}/op`, card's *activity log*). Toggles show **desired**
+  state, persisted in the `consolestate` volume — a failed start stays ON (red)
+  with the reason instead of flipping off. Each service gets a plain-English
+  `problem` + `hint` (port clash, OOM, exit-code meaning, crash loop, failing
+  healthcheck output, aborted-by-dependency). 📄 = container logs
+  (`GET /api/service/{svc}/logs?tail=N`); deep links `#logs=<svc>`,
+  `#activity=<stack>`. SSE pushes `stacks_state` every 1 s.
 - Hosts the **Secrets Vault** (`app/vault.py`, `/api/vault/*`) — see below.
 - Mounts the docker socket + the project dir **at the same absolute path** as the
   host, so `docker compose` run inside resolves bind mounts/build contexts.
@@ -155,6 +166,7 @@ docker-compose.yml         # single source of truth — all services + profiles
 control-dashboard/         # the console (FastAPI + docker-py + static UI + vault)
   app/{main,docker_ctl,stacks,vault}.py · static/index.html
 jupyter/ mlflow/ zenml/    # custom image build contexts
+minio/                     # MinIO server+mc built from source (no upstream images)
 serving/{bentoml,fastapi,gradio}/   # Phase 5 serve images (bentoml=default, fastapi=example)
 monitoring/                # prometheus.yml + blackbox/ + grafana dashboards (5)
 cicd/                      # ci-runner image, runner-config.yaml, demo-repo/
@@ -252,6 +264,29 @@ docs/                      # architecture, macos-constraints, reliability, label
   (`notebooks/openml_telemetry.py`). Continuous services are **scraped**, not
   pushed. An empty pushgateway UI is not a bug; verify the path with a manual
   `curl --data-binary @- .../metrics/job/<j>` then a Prometheus query.
+- **MinIO has no published images anymore** (2026): `minio/minio` and `minio/mc`
+  are gone from Docker Hub *and* quay.io (`pull access denied`); upstream repos
+  are archived. `minio/Dockerfile` builds the same pinned server release
+  (`RELEASE.2025-09-07T16-13-09Z`) + `mc` from the GitHub tags into
+  `openml/minio:<release>`. Only the `minio` service has `build:`;
+  `minio-init` reuses the image with `pull_policy: never` — giving both a
+  `build:` re-tags the image every `up` (attestation digests differ) and
+  needlessly recreates minio.
+- **Docker Desktop reset = data loss.** A Desktop "reset to factory defaults"/
+  reinstall recreates `Docker.raw` — all named volumes go with it (seen
+  2026-12-05; VM memory also fell back to 8 GB). "Data always survives" only
+  holds across stop/start/restart, not a Desktop reset.
+- **Serve on an empty MLflow** (fresh / after `make nuke`): fixed permanently.
+  `inference` lazy-loads `serve-demo@champion` with a throttled retry (15 s) —
+  stays healthy, `/predict` returns a readable 503 until the model exists, then
+  picks it up with no restart. The `serve-seed` one-shot (serve profile, reuses
+  the inference image, `pull_policy: never`) registers the demo model if missing
+  and is a no-op otherwise; exit 1 = MLflow unreachable (turn on Track).
+- **Host port clashes** (e.g. another project's uvicorn on :8000) make a stack
+  sit at `Created` with `bind: address already in use`; the console doesn't log
+  compose output, so reproduce with `docker compose -p openml up -d <svc>`.
+  `make check` now warns about non-docker listeners on any `*_PORT` in `.env`.
+  Fix by changing that `*_PORT` in `.env` (internal traffic uses `svc:port`).
 
 ## Locked architecture decisions
 

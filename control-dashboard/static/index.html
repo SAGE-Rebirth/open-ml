@@ -160,6 +160,50 @@
   footer{color:var(--muted);font-size:12px;padding:18px 28px 34px;display:flex;gap:10px;align-items:center}
   .livedot{width:8px;height:8px;border-radius:50%;background:var(--ok);animation:pulse 2s infinite}
 
+  /* ---------- live status / diagnostics ---------- */
+  .toggle.err{background:var(--bad)} .toggle.err>span{left:29px}
+  .tstate.err{color:var(--bad)}
+  .card.err{border-color:#6b2a2a}
+  .cstatus{display:none;gap:10px;align-items:flex-start;padding:9px 16px;border-top:1px solid var(--line);
+           font-size:12px;background:#11161e}
+  .cstatus.show{display:flex}
+  .cstatus .ci{flex:none;font-weight:800;width:14px;text-align:center}
+  .cstatus .ct{flex:1;min-width:0;color:var(--muted);word-break:break-word}
+  .cstatus .ct b{color:var(--txt);font-weight:600}
+  .cstatus.starting .ci,.cstatus.stopping .ci{color:var(--warn)}
+  .cstatus.failed,.cstatus.degraded{background:#1d1214}
+  .cstatus.failed .ci,.cstatus.degraded .ci{color:var(--bad)}
+  .cstatus.partial .ci{color:var(--warn)}
+  .cstatus .oline{font-family:ui-monospace,monospace;font-size:11px;color:var(--faint);
+                  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;margin-top:2px}
+  .mini{flex:none;font-size:11px;color:var(--accent);border:1px solid var(--line);border-radius:7px;
+        padding:2px 8px;cursor:pointer;background:transparent;white-space:nowrap}
+  .mini:hover{border-color:var(--accent);background:#132033}
+  .sreason{display:none;padding:0 16px 9px 40px;font-size:11.5px;line-height:1.45}
+  .sreason.show{display:block}
+  .sreason.error{color:#ff8a80} .sreason.warn{color:var(--warn)} .sreason.info{color:var(--muted)}
+  .sreason .hint{display:block;color:var(--muted);margin-top:2px}
+  .sreason .hint::before{content:"→ ";color:var(--accent)}
+  .sjob{cursor:pointer} .sjob:hover{border-color:var(--accent)}
+  .sjob.bad{border-color:#6b2a2a;color:#ff8a80}
+
+  /* ---------- log / activity modal ---------- */
+  #modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;z-index:60;
+         align-items:center;justify-content:center;padding:4vh 4vw}
+  #modal.show{display:flex}
+  .mbox{background:var(--panel);border:1px solid var(--line);border-radius:14px;width:min(1100px,100%);
+        height:100%;display:flex;flex-direction:column;box-shadow:var(--shadow)}
+  .mhead{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .mtitle{font-weight:650;font-size:14px}
+  .msub{font-size:12px;color:var(--muted)}
+  .mctl{display:flex;gap:8px;align-items:center;margin-left:auto;font-size:12px;color:var(--muted)}
+  .mctl select{background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:3px 6px}
+  .mpre{flex:1;margin:0;overflow:auto;padding:12px 16px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+        color:#c9d1d9;white-space:pre-wrap;word-break:break-word}
+  .mpre .e{color:#ff8a80} .mpre .w{color:var(--warn)}
+  .mdiag{padding:10px 16px;border-bottom:1px solid var(--line);font-size:12.5px;display:none}
+  .mdiag.show{display:block}
+
   #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#0b0e13;
          border:1px solid var(--line);border-radius:10px;padding:11px 16px;max-width:82vw;
          opacity:0;transition:opacity .2s;pointer-events:none;font-size:13px;white-space:pre-wrap;
@@ -191,7 +235,8 @@
     <span><i class="ldot" style="background:var(--off)"></i> not created</span>
     <span><b class="lop">↻</b> restart service</span>
     <span><b class="lop">■</b> stop &nbsp; <b class="lop">▶</b> start</span>
-    <span>toggle a whole stack with the switch on each card</span>
+    <span><b class="lop">📄</b> logs</span>
+    <span>switch = what you asked for (red = on but failing — the card says why)</span>
   </div>
 </header>
 
@@ -199,6 +244,23 @@
 <div id="app"></div>
 <footer><span class="livedot"></span><span id="foot">connecting…</span></footer>
 <div id="toast"></div>
+<div id="modal" onclick="if(event.target===this)closeModal()">
+  <div class="mbox">
+    <div class="mhead">
+      <span class="mtitle" id="m-title">Logs</span><span class="msub" id="m-sub"></span>
+      <span class="mctl">
+        <span id="m-tailwrap">lines <select id="m-tail" onchange="modalRefresh()">
+          <option>100</option><option selected>300</option><option>1000</option><option>5000</option></select></span>
+        <label><input type="checkbox" id="m-follow" checked> follow</label>
+        <button class="mini" onclick="modalRefresh()">↻ refresh</button>
+        <button class="mini" onclick="navigator.clipboard.writeText(document.getElementById('m-pre').textContent);toast('copied')">copy</button>
+        <button class="mini" onclick="closeModal()">✕ close</button>
+      </span>
+    </div>
+    <div class="mdiag" id="m-diag"></div>
+    <pre class="mpre" id="m-pre">loading…</pre>
+  </div>
+</div>
 
 <script>
 const fmt = b => {
@@ -224,21 +286,22 @@ async function post(url){
     const r=await fetch(url,{method:"POST"});
     const j=await r.json().catch(()=>({}));
     if(!r.ok){ toast("⚠ "+(j.detail||r.statusText)); return false; }
-    if(j.log && !j.ok){ toast("⚠ "+j.log.split("\n").slice(-3).join("\n")); return false; }
     return true;
   }catch(e){ toast("⚠ "+e.message); return false; }
 }
 
+// Toggle = DESIRED state. The backend runs compose in the background and the
+// card shows live progress + the final outcome (it no longer flips back off).
 async function stackToggle(key,on){
   const tg=document.querySelector(`[data-toggle="${key}"]`);
-  const st=document.querySelector(`[data-tstate="${key}"]`);
   if(tg){ tg.classList.add("busy"); tg.disabled=true; }
-  if(st){ st.textContent=on?"Starting":"Stopping"; st.className="tstate busy"; }
-  toast(on?`Starting ${key}… (first run may build images)`:`Stopping ${key}…`);
   const ok=await post(`/api/stack/${key}/${on?"up":"down"}`);
-  if(!ok && tg){ tg.classList.remove("busy"); tg.disabled=false; }
+  if(ok) toast(on?`Starting ${key} — progress is shown on the card (first run may build images)`:`Stopping ${key}…`);
+  if(tg) tg.disabled=false;
 }
-async function svcOp(name,action){ toast(`${action} ${name}…`); await post(`/api/service/${name}/${action}`); }
+async function svcOp(name,action){
+  if(await post(`/api/service/${name}/${action}`)) toast(`${action} ${name} — see the card for progress`);
+}
 
 function dotClass(status,health){
   if(status==="running") return health==="unhealthy"?"unhealthy":(health==="starting"?"starting":"running");
@@ -270,7 +333,9 @@ function renderStructure(model){
   for(const s of active){
     if(s.always_on) continue;
     const tg=document.querySelector(`[data-toggle="${s.key}"]`);
-    if(tg) tg.onclick=()=>{ const on=tg.classList.contains("on"); stackToggle(s.key,!on); };
+    // decide from DESIRED state (a red/failing toggle is still "on" → click turns it off)
+    if(tg) tg.onclick=()=>{ const st=((LAST&&LAST.stacks_state)||{})[s.key];
+      const on = st ? st.desired : tg.classList.contains("on"); stackToggle(s.key,!on); };
   }
 }
 
@@ -278,7 +343,9 @@ function setupChips(jobs){
   const M={completed:["✓","ok"],failed:["✗","bad"],running:["⟳","warn spin"],pending:["○","muted"]};
   return (jobs||[]).map(j=>{
     const m=M[j.outcome]||["○","muted"];
-    return `<span class="sjob" title="${j.service}: ${j.outcome}"><span class="sji ${m[1]}">${m[0]}</span>${j.label}</span>`;
+    const why=j.outcome==="failed"?` — ${j.problem||("exit "+j.exit_code)}${j.hint?"\n→ "+j.hint:""}`:"";
+    return `<span class="sjob ${j.outcome==="failed"?"bad":""}" title="${esc(j.service+": "+j.outcome+why)}\nclick for logs"
+      onclick="openLogs('${esc(j.service)}','${esc(j.label)}')"><span class="sji ${m[1]}">${m[0]}</span>${esc(j.label)}${j.outcome==="failed"?" · logs":""}</span>`;
   }).join("") || '<span class="sjob"><span class="sji muted">○</span>none yet</span>';
 }
 
@@ -289,7 +356,8 @@ function activeCard(s){
       <span class="sname">${v.name}</span>
       <span class="smeta">–</span>
       <span class="opbox" data-ops="${v.name}"></span>
-    </div>`).join("");
+    </div>
+    <div class="sreason" data-reason="${v.name}"></div>`).join("");
   const links = s.links.map(l=>`<a class="link" href="${l.url}" target="_blank" rel="noopener">${l.label} ↗</a>`).join("");
   const control = s.always_on
     ? `<div class="tgwrap"><span class="lockpill">Always on</span></div>`
@@ -305,6 +373,7 @@ function activeCard(s){
       </div>
       ${control}
     </div>
+    <div class="cstatus" data-cstatus="${s.key}"></div>
     <div class="svcs">${svcRows}</div>
     <div class="cfoot">
       <span class="count" data-running="${s.key}">0/${s.total} running</span>
@@ -321,25 +390,69 @@ function soonCard(s){
         <div class="cdesc">${s.description}</div>
       </div>
     </div>
-    <div class="soonfoot"><span>Arrives in phase ${s.phase}</span><span><code>${s.services.join(", ")}</code></span></div>
+    <div class="soonfoot"><span>Arrives in phase ${s.phase}</span><span><code>${s.services.map(v=>v.name||v).join(", ")}</code></span></div>
   </div>`;
 }
 
 function opHtml(name,status){
+  const logs = status==="absent" ? "" :
+    `<span class="op" title="Logs of ${name}" onclick="openLogs('${name}')">📄</span>`;
   if(PROTECTED.has(name))
-    return `<span class="op locked" title="Runs this console — manage from a terminal">🔒</span>`;
+    return logs+`<span class="op locked" title="Runs this console — manage from a terminal">🔒</span>`;
   if(status==="absent") return "";
   const restart=`<span class="op" title="Restart ${name}" onclick="svcOp('${name}','restart')">↻</span>`;
   // core infra can be restarted but not stopped from the UI (stopping it breaks
   // everything downstream). Use the terminal if you really need it down.
   if(CORE_SVC.has(name))
-    return restart+`<span class="op locked" title="Core service — always on (restart only)">🔒</span>`;
+    return logs+restart+`<span class="op locked" title="Core service — always on (restart only)">🔒</span>`;
   const isRun=status==="running";
-  return restart+
+  return logs+restart+
     `<span class="op ${isRun?'stop':''}" title="${isRun?'Stop':'Start'} ${name}" onclick="svcOp('${name}','${isRun?'stop':'start'}')">${isRun?'■':'▶'}</span>`;
 }
 
+const PHASE={running:["●","Running"],starting:["⟳","Starting"],stopping:["⟳","Stopping"],
+  failed:["✗","Failed"],degraded:["!","Problem"],partial:["!","Stopping…"],stopped:["○","Stopped"]};
+function ago(t){ if(!t) return ""; const s=Math.max(0,Date.now()/1000-t);
+  return s<60?`${s.toFixed(0)}s ago`:s<3600?`${(s/60).toFixed(0)}m ago`:`${(s/3600).toFixed(1)}h ago`; }
+
+function applyStackState(key, st, alwaysOn){
+  const card=document.querySelector(`.card[data-key="${key}"]`); if(!card||!st) return;
+  const bad = st.phase==="failed"||st.phase==="degraded";
+  const busy = st.phase==="starting"||st.phase==="stopping"||st.phase==="partial";
+  card.classList.toggle("err", bad);
+  if(!alwaysOn){
+    const tg=card.querySelector(`[data-toggle="${key}"]`), ts=card.querySelector(`[data-tstate="${key}"]`);
+    if(tg){ tg.classList.toggle("on", st.desired && !bad); tg.classList.toggle("err", st.desired && bad);
+            tg.classList.toggle("busy", busy); tg.title = st.desired?"On — click to turn off":"Off — click to turn on"; }
+    if(ts){ ts.textContent=(PHASE[st.phase]||["",st.phase])[1];
+            ts.className="tstate"+(st.phase==="running"?" on":bad?" err":busy?" busy":""); }
+  }
+  // status bar: what is happening right now / what went wrong
+  const bar=card.querySelector(`[data-cstatus="${key}"]`);
+  const op=st.op, showBar = st.phase!=="running" && st.phase!=="stopped" || (op && op.state==="running");
+  if(bar){
+    bar.className="cstatus "+st.phase+(showBar||(op&&op.state==="failed")?" show":"");
+    const icon=(PHASE[st.phase]||["•"])[0];
+    const opTxt = op ? `${op.action} ${op.target} · ${op.state}${op.ended?" "+ago(op.ended):" (running "+ago(op.started).replace(" ago","")+")"}` : "";
+    const line = op && op.state==="running" ? `<span class="oline">${esc(op.last_line)}</span>` : "";
+    bar.innerHTML=`<span class="ci ${busy?"spin":""}">${icon}</span>
+      <span class="ct"><b>${esc((PHASE[st.phase]||["",st.phase])[1])}</b>${st.detail?" — "+esc(st.detail):""}
+        ${st.hint?`<span class="hint" style="display:block;color:var(--txt);margin-top:3px">→ ${esc(st.hint)}</span>`:""}
+        ${opTxt?`<span class="oline">last action: ${esc(opTxt)}</span>`:""}${line}</span>
+      ${op?`<button class="mini" onclick="openOp('${key}')">activity log</button>`:""}`;
+  }
+  // per-service reason lines
+  for(const [svc,dg] of Object.entries(st.diagnostics||{})){
+    const el=card.querySelector(`[data-reason="${svc}"]`); if(!el) continue;
+    const show = dg.problem && dg.level!=="ok" && !(dg.level==="info" && !st.desired);
+    el.className="sreason "+dg.level+(show?" show":"");
+    el.innerHTML = show ? `${esc(dg.problem)}${dg.hint?`<span class="hint">${esc(dg.hint)}</span>`:""}` : "";
+  }
+}
+
+let LAST=null;
 function applyLive(d){
+  LAST=d;
   const vm=d.vm_mem_bytes, used=d.used_mem_bytes, pct=vm?Math.min(100,used/vm*100):0;
   document.getElementById("membar").style.width=pct+"%";
   document.getElementById("memlabel").textContent=`${fmt(used)} / ${vm?fmt(vm):"?"}  (${pct.toFixed(0)}%)`;
@@ -366,11 +479,7 @@ function applyLive(d){
     if(badge) badge.innerHTML=`<b>${up}</b>/${s.total} running`;
     const card=document.querySelector(`.card[data-key="${s.key}"]`);
     if(card) card.classList.toggle("on", up>0 && !s.always_on);
-    if(s.always_on) return;
-    const tg=document.querySelector(`[data-toggle="${s.key}"]`);
-    const st=document.querySelector(`[data-tstate="${s.key}"]`);
-    if(tg){ tg.classList.toggle("on",up>0); tg.classList.remove("busy"); tg.disabled=false; }
-    if(st){ st.textContent=up>0?"Running":"Stopped"; st.className="tstate"+(up>0?" on":""); }
+    applyStackState(s.key, (d.stacks_state||{})[s.key], s.always_on);
   });
 
   document.getElementById("s-stacks").textContent=stacksOn;
@@ -380,6 +489,59 @@ function applyLive(d){
 
   const t=new Date().toLocaleTimeString();
   document.getElementById("foot").textContent=`live · ${stacksOn} stack(s) on · updated ${t}`;
+}
+
+// ---------------- logs / activity modal ----------------
+let MODAL=null, MODAL_T=null;
+function colorize(t){ return esc(t).split("\n").map(l=>
+  /error|exception|traceback|fatal|denied|failed|refused|killed/i.test(l)?`<span class="e">${l}</span>`:
+  /warn/i.test(l)?`<span class="w">${l}</span>`:l).join("\n"); }
+function openLogs(svc,label){ MODAL={kind:"logs",svc,label:label||svc}; showModal(); }
+function openOp(key){ MODAL={kind:"op",key}; showModal(); }
+function showModal(){
+  document.getElementById("modal").classList.add("show");
+  document.getElementById("m-tailwrap").style.display = MODAL.kind==="logs"?"":"none";
+  document.getElementById("m-pre").textContent="loading…";
+  modalRefresh(true);
+  clearInterval(MODAL_T);
+  MODAL_T=setInterval(()=>{ if(document.getElementById("m-follow").checked) modalRefresh(); },2000);
+}
+function closeModal(){ document.getElementById("modal").classList.remove("show"); clearInterval(MODAL_T); MODAL=null; }
+document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&MODAL) closeModal(); });
+async function modalRefresh(first){
+  if(!MODAL) return;
+  const pre=document.getElementById("m-pre"), diag=document.getElementById("m-diag");
+  const atBottom = first || pre.scrollTop+pre.clientHeight >= pre.scrollHeight-30;
+  try{
+    if(MODAL.kind==="logs"){
+      const tail=document.getElementById("m-tail").value;
+      document.getElementById("m-title").textContent=`📄 ${MODAL.label}`;
+      const r=await fetch(`/api/service/${encodeURIComponent(MODAL.svc)}/logs?tail=${tail}`);
+      const txt=r.ok?await r.text():"⚠ "+((await r.json().catch(()=>({}))).detail||r.statusText);
+      // current diagnosis for this service (from the live model)
+      const dg=findDiag(MODAL.svc);
+      const info=(LAST&&LAST.services||{})[MODAL.svc];
+      document.getElementById("m-sub").textContent = info?`${info.status}${info.health?" · "+info.health:""}${info.exit_code!=null&&info.status!=="running"?" · exit "+info.exit_code:""}`:"";
+      diag.className="mdiag"+(dg&&dg.problem&&dg.level!=="ok"?" show":"");
+      diag.innerHTML = dg&&dg.problem ? `<span class="sreason show ${dg.level}" style="padding:0">${esc(dg.problem)}${dg.hint?`<span class="hint">${esc(dg.hint)}</span>`:""}</span>`:"";
+      pre.innerHTML=colorize(txt);
+    }else{
+      const r=await fetch(`/api/stack/${encodeURIComponent(MODAL.key)}/op`);
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok){ pre.textContent="⚠ "+(j.detail||r.statusText); return; }
+      document.getElementById("m-title").textContent=`⚙ Activity: ${j.action} ${j.target}`;
+      document.getElementById("m-sub").textContent=`${j.state}${j.exit_code!=null?" · exit "+j.exit_code:""} · started ${new Date(j.started*1000).toLocaleTimeString()}`;
+      diag.className="mdiag"+(j.error?" show":"");
+      diag.innerHTML=j.error?`<span class="sreason show error" style="padding:0">${esc(j.error)}</span>`:"";
+      pre.innerHTML=colorize((j.lines||[]).join("\n"));
+    }
+    if(atBottom) pre.scrollTop=pre.scrollHeight;
+  }catch(e){ pre.textContent="⚠ "+e.message; }
+}
+function findDiag(svc){
+  for(const st of Object.values((LAST&&LAST.stacks_state)||{})){ if(st.diagnostics&&st.diagnostics[svc]) return st.diagnostics[svc]; }
+  const j=((LAST&&LAST.setup_jobs)||[]).find(x=>x.service===svc);
+  return j&&j.problem?{level:j.outcome==="failed"?"error":"info",problem:j.problem,hint:j.hint}:null;
 }
 
 // ---------------- Secrets Vaults (multi-vault, project-scoped) ----------------
@@ -499,6 +661,10 @@ async function init(){
   }catch(e){ document.getElementById("foot").textContent="⚠ cannot reach backend"; return; }
   connectSSE();
   loadVault();
+  // deep links: #logs=<service> opens its logs, #activity=<stack> its last operation
+  const h=decodeURIComponent(location.hash.slice(1));
+  if(h.startsWith("logs=")) openLogs(h.slice(5));
+  else if(h.startsWith("activity=")) openOp(h.slice(9));
 }
 function connectSSE(){
   const es=new EventSource("/api/stream/stats");

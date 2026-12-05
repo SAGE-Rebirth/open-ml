@@ -7,7 +7,11 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY service.py .
+COPY service.py seed_demo_model.py ./
+
+# setuptools<81 is pinned on purpose (see requirements.txt); silence its
+# known-harmless deprecation warning so real errors stand out in the logs
+ENV PYTHONWARNINGS="ignore:pkg_resources is deprecated:UserWarning"
 
 EXPOSE 8000
 
